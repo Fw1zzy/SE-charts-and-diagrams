@@ -1,0 +1,180 @@
+// ==========================================
+// SYSTEM: AI-Enhanced Headless EHR System
+// ==========================================
+
+// 1.0 Patient Registration
+FUNCTION PatientRegistration(input_data)
+    IF NOT DB_D1_PatientRecords.exists(input_data.patient_id) THEN
+        isValid = ValidateFormat(input_data)
+        IF isValid == TRUE THEN
+            new_patient_id = GenerateUniqueID()
+            DB_D1_PatientRecords.insert(new_patient_id, input_data)
+            RETURN "Registration Successful, ID: " + new_patient_id
+        ELSE
+            RETURN "Error: Invalid Data Format"
+        END IF
+    ELSE
+        existing_record = DB_D1_PatientRecords.get(input_data.patient_id)
+        existing_record.update(input_data)
+        DB_D1_PatientRecords.save(existing_record)
+        RETURN "Update Successful"
+    END IF
+ENDFUNCTION
+
+// 2.0 Questionnaire & Consent
+FUNCTION ProcessQuestionnaireAndConsent(patient_id, responses_data, auth_signature)
+    IF verifyRequiredFields(responses_data) AND auth_signature.isValid() THEN
+        consent_record = {
+            "patient_id": patient_id,
+            "responses": responses_data,
+            "authorization": auth_signature,
+            "timestamp": getCurrentTime()
+        }
+        DB_D2_QuestionnaireResponses.insert(consent_record)
+        RETURN "Consent and Questionnaire Saved"
+    ELSE
+        RETURN "Error: Incomplete Form or Invalid Signature"
+    END IF
+ENDFUNCTION
+
+// 3.0 Appointment & Queue Management
+FUNCTION ManageAppointment(patient_id, request_type, requested_datetime)
+    IF request_type == "SCHEDULED" THEN
+        IF CheckAvailability(requested_datetime) == TRUE THEN
+            appointment_id = GenerateUniqueID()
+            DB_D3_AppointmentQueue.insert(appointment_id, patient_id, requested_datetime, "SCHEDULED")
+            RETURN "Appointment Confirmed: " + appointment_id
+        ELSE
+            RETURN "Error: Schedule Slot Unavailable"
+        END IF
+    ELSE IF request_type == "WALK_IN" THEN
+        queue_number = GenerateNextQueueNumber()
+        DB_D3_AppointmentQueue.insert(queue_number, patient_id, getCurrentTime(), "WAITING")
+        RETURN "Queue Number: " + queue_number
+    END IF
+ENDFUNCTION
+
+// 4.0 Clinical Assessment & Diagnostics
+// 4.1 Patient Check-in
+FUNCTION PatientCheckIn(patient_id)
+    appointment = DB_D3_AppointmentQueue.findByPatient(patient_id)
+    appointment.status = "CHECKED_IN"
+    DB_D3_AppointmentQueue.save(appointment)
+    NotifyStaff("Nurse", "Patient " + patient_id + " has arrived.")
+ENDFUNCTION
+
+// 4.2 Nurse Assessment
+FUNCTION RecordNurseAssessment(patient_id, vitals_data, symptoms_data)
+    assessment_record = {
+        "vitals": vitals_data,
+        "symptoms": symptoms_data,
+        "timestamp": getCurrentTime()
+    }
+    DB_D4_ClinicalRecords.update(patient_id, assessment_record)
+ENDFUNCTION
+
+// 4.3 & 4.4 Laboratory Request and Result Encoding
+FUNCTION ProcessLaboratory(patient_id, lab_request_details)
+    // 4.3 Laboratory Request
+    request_id = TransmitToLabStaff(lab_request_details)
+    DB_D4_ClinicalRecords.markPending(patient_id, "LAB_RESULTS")
+    
+    // 4.4 Laboratory Result Encoding (Triggered upon Lab Staff input)
+    WAIT FOR LabStaff_Submission(request_id)
+    lab_results = ReceiveLabResults(request_id)
+    DB_D4_ClinicalRecords.update(patient_id, lab_results)
+    
+    // Trigger AI processing automatically
+    TriggerClinicalIntelligence(patient_id) 
+ENDFUNCTION
+
+// 4.5 Clinical Intelligence Assistant
+FUNCTION TriggerClinicalIntelligence(patient_id)
+    clinical_data = DB_D4_ClinicalRecords.get(patient_id)
+    knowledge_base = DB_D5_AIKnowledgeBase.getAll()
+    
+    ai_insights = Model_Analyze(clinical_data, knowledge_base)
+    ai_summary = Model_GenerateSummary(clinical_data)
+    
+    DB_D4_ClinicalRecords.updateInsights(patient_id, ai_insights, ai_summary)
+    NotifyStaff("Doctor", "AI Summary ready for patient: " + patient_id)
+ENDFUNCTION
+
+// 4.6 AI Chatbot / Agent
+FUNCTION AIChatbotQuery(user_id, user_role, patient_id, chat_query)
+    patient_context = DB_D4_ClinicalRecords.get(patient_id)
+    kb_context = DB_D5_AIKnowledgeBase.getRelevantDocs(chat_query)
+    
+    IF user_role IN ["Doctor", "Nurse"] THEN
+        response = LLM_Agent.generateClinicalResponse(chat_query, patient_context, kb_context)
+    ELSE
+        response = LLM_Agent.generatePatientFriendlyResponse(chat_query, patient_context)
+    END IF
+    
+    RETURN response
+ENDFUNCTION
+
+// 4.7 Final Consultation & EHR Update
+FUNCTION FinalizeConsultation(patient_id, doctor_id, diagnosis_data, prescription_data)
+    clinical_record = DB_D4_ClinicalRecords.get(patient_id)
+    clinical_record.diagnosis = diagnosis_data
+    clinical_record.prescription = prescription_data
+    clinical_record.doctor_id = doctor_id
+    clinical_record.status = "COMPLETED"
+    
+    DB_D4_ClinicalRecords.save(clinical_record)
+    DB_D1_PatientRecords.appendHistory(patient_id, clinical_record)
+    
+    TriggerBilling(patient_id)
+ENDFUNCTION
+
+// 5.0 AI Assistant Services (Background Process)
+FUNCTION BatchUpdateAIKnowledgeBase()
+    WHILE TRUE DO
+        new_clinical_records = DB_D4_ClinicalRecords.getUnprocessedEntries()
+        anonymized_data = DataAnonymizer.scrubPHI(new_clinical_records)
+        
+        IF length(anonymized_data) > 0 THEN
+            new_patterns = MachineLearningModel.train(anonymized_data)
+            DB_D5_AIKnowledgeBase.update(new_patterns)
+        END IF
+        
+        WAIT 24_HOURS // Scheduled batch process
+    END WHILE
+ENDFUNCTION
+
+// 6.0 Healthcare Information Exchange
+FUNCTION ProcessHIE_Request(requester_id, patient_id, hie_query)
+    consent_status = DB_D2_QuestionnaireResponses.getConsentStatus(patient_id)
+    
+    IF consent_status == "GRANTED" THEN
+        patient_hie_data = DB_D6_SharedHealthcareRecords.get(patient_id)
+        formatted_payload = HIE_Formatter.convertToFHIR(patient_hie_data)
+        
+        TransmitSecurely(requester_id, formatted_payload)
+        RETURN "200 OK: Data Transmitted"
+    ELSE
+        RETURN "403 Forbidden: Patient Consent Denied"
+    END IF
+ENDFUNCTION
+
+// 7.0 Billing & Payment
+FUNCTION TriggerBilling(patient_id)
+    clinical_record = DB_D4_ClinicalRecords.get(patient_id)
+    
+    total_bill = 0.00
+    total_bill = total_bill + CalculateFee(clinical_record.consultation)
+    total_bill = total_bill + CalculateFee(clinical_record.lab_tests)
+    total_bill = total_bill + CalculateFee(clinical_record.prescription)
+    
+    bill_invoice = GenerateInvoice(patient_id, total_bill)
+    payment_confirmation = SendToCashierAndAwaitPayment(bill_invoice)
+    
+    IF payment_confirmation.status == "SUCCESS" THEN
+        DB_D7_BillingRecords.insert(patient_id, bill_invoice, payment_confirmation)
+        official_receipt = GenerateReceipt(bill_invoice, payment_confirmation)
+        RETURN official_receipt
+    ELSE
+        RETURN "Payment Pending / Failed"
+    END IF
+ENDFUNCTION
